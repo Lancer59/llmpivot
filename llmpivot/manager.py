@@ -26,6 +26,7 @@ from typing import Optional
 from .storage import BaseStorage, SQLiteStorage, MongoStorage
 from .cache import PromptCache
 from .logger import PromptLogger
+from .spend import SpendLedger
 from .llm import LLMClient
 from .skills import decode_skill, parse_skill_markdown, reference_for
 
@@ -90,10 +91,15 @@ class LLMAssetManager:
         fallback_snapshot: bool = True,        # write prompts_fallback.json on activation + warm
         fallback_path: Optional[str] = None,   # override path; default = next to db_path
         skill_loading_mode: str = "progressive",  # "progressive" | "eager" for Pivot chat
+        spend: Optional[SpendLedger] = None,
     ):
         global _instance
 
         self.db_path = db_path
+        self.spend = spend
+        if spend and (storage_type != "sqlite" or mongo_uri is not None or auth_mode != "rbac"
+                      or os.path.realpath(db_path) == spend.path or not tenant_id):
+            raise ValueError("Spend requires tenant RBAC, SQLite and a separate reporting file")
         self.tenant_id = tenant_id
         self.cache_ttl = cache_ttl
         self.protected_mode = protected_mode
@@ -436,6 +442,13 @@ class LLMAssetManager:
 
     def log_usage(self, prompt_name: str, version_id: int, input_text: str, output_text: str) -> None:
         self.usage_logger.log(prompt_name, version_id, input_text, output_text)
+
+    async def record_usage(self, *, event_id: str, version_id: int, model: str,
+                           input_tokens: int, output_tokens: int) -> bool:
+        if not self.spend:
+            raise RuntimeError("Spend reporting is disabled")
+        return await self.spend.record(self, event_id=event_id, version_id=version_id, model=model,
+                                       input_tokens=input_tokens, output_tokens=output_tokens)
 
     async def list_skills(self) -> list:
         """Return a small catalog of active skills; bodies and references stay unloaded."""

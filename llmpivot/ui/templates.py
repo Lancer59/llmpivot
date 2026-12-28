@@ -601,6 +601,7 @@ def logs_page(
     base: str,
     prompt_filter: str = "",
     user: Optional[dict] = None,
+    show_spend: bool = False,
 ) -> str:
     log_rows = ""
     for l in logs:
@@ -615,8 +616,15 @@ def logs_page(
     if not log_rows:
         log_rows = '<tr><td colspan="4" style="text-align:center;padding:24px;color:var(--muted);">No logs recorded.</td></tr>'
 
+    spend_link = ""
+    if show_spend:
+        spend_link = (
+            f'<p><a href="{_escape(base)}/spend">Model usage and estimated cost</a> · '
+            f'<a href="{_escape(base)}/spend?format=json">Daily totals (JSON)</a></p>'
+        )
     body = f"""
 <h1>Usage Logs</h1>
+{spend_link}
 <div class="card" style="padding:0;overflow:hidden;">
   <table>
     <thead>
