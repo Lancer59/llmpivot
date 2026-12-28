@@ -87,3 +87,21 @@ class SpendTests(TestCase):
         with self.assertRaises(ValueError):
             PromptManager(db_path=self.source, spend=self.ledger, storage_type="mongodb",
                           auth_mode="rbac", secret_key=secrets.token_hex(32))
+
+    def test_provisioning_checks_ledger_before_contacting_service(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        from llmpivot.provision_spend import main
+
+        destination = self.root / "viewer.env"
+        with patch.dict("os.environ", REPORT_ORIGIN="http://127.0.0.1:4170", ADMIN_TOKEN="test-only"), \
+                patch("llmpivot.provision_spend.httpx.Client") as client, redirect_stderr(StringIO()):
+            with patch("sys.argv", ["setup", self.source, str(destination)]), self.assertRaises(SystemExit):
+                main()
+            self.assertFalse(destination.exists())
+            destination.write_text("preserve me")
+            with patch("sys.argv", ["setup", self.ledger.path, str(destination)]), self.assertRaises(SystemExit):
+                main()
+            self.assertEqual(destination.read_text(), "preserve me")
+            client.assert_not_called()

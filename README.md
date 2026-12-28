@@ -339,6 +339,7 @@ LLMAssetManager(
 | `/prompts/health` | viewer | Prompt health dashboard |
 | `/prompts/search` | viewer | Semantic search across all prompts |
 | `/prompts/logs` | viewer | Usage log viewer |
+| `/prompts/spend` | admin | Optional tenant usage and cost estimates (SQLite with RBAC) |
 | `/prompts/import` | editor | Bulk import from JSON |
 | `/prompts/export` | viewer | Download active prompts as JSON |
 | `/prompts/users` | admin | Create users, assign roles |
@@ -373,6 +374,14 @@ Sync wrapper. Use in plain scripts or non-async contexts.
 ### `log_prompt_usage(name, version_id, input_text, output_text)`
 Fire-and-forget usage logging. Non-blocking. When a workflow must wait for queued
 entries to appear in the Logs view, call `await manager.usage_logger.flush()`.
+
+### `await manager.record_usage(...)`
+
+Record provider token counts separately from sampled text logs. Configure a
+`SpendLedger` with a dedicated SQLite file and use a unique event ID per model attempt.
+The admin JSON report works without an external reporting service. For optional
+dashboard setup, run `python -m llmpivot.provision_spend --help` from the installed
+package. See [usage and pricing examples](USAGE.md#measure-token-usage-and-estimated-cost).
 
 ### Agent Skill loading
 

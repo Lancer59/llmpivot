@@ -1,7 +1,9 @@
 """Provision a local usage board. Run in a separate setup shell, outside the app."""
+import argparse
 import os
 import re
-import sys
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -48,13 +50,40 @@ def provision(client, path):
     return dashboard["id"], grant["token"]
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ledger", type=Path, help="SQLite file created by SpendLedger")
+    parser.add_argument("output", type=Path, help="new private environment file outside your project")
+    args = parser.parse_args()
+    origin = os.getenv("REPORT_ORIGIN", "")
+    token = os.getenv("ADMIN_TOKEN")
+    if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin) or not token:
+        parser.error("Set REPORT_ORIGIN to the loopback service URL and supply ADMIN_TOKEN")
+    if not args.ledger.is_file():
+        parser.error("Initialize the reporting ledger first")
+    # Validate the local file before registering any connection or issuing credentials.
+    try:
+        uri = args.ledger.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.execute("SELECT tenant, day, prompt, version, model, input_tokens, output_tokens, "
+                       "estimated_usd, unpriced FROM usage_report LIMIT 0")
+    except sqlite3.Error:
+        parser.error("Expected the separate SpendLedger file with its usage_report view")
+
+    try:
+        fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        parser.error("Provide a new writable output path outside the repository")
+    try:
+        with os.fdopen(fd, "w") as config:
+            with httpx.Client(base_url=origin, trust_env=False, timeout=10,
+                              headers={"Authorization": "Bearer " + token}) as api:
+                board, issuer = provision(api, args.ledger)
+            config.write(f"REPORT_ORIGIN={origin}\nREPORT_BOARD={board}\nREPORT_ISSUER={issuer}\n")
+    except Exception:
+        args.output.unlink(missing_ok=True)
+        raise
+
+
 if __name__ == "__main__":
-    origin = os.environ["REPORT_ORIGIN"]
-    source, output = map(Path, sys.argv[1:])
-    if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin) or not source.is_file() or output.exists():
-        raise SystemExit("Expected a loopback origin, existing spend file and new private output path")
-    with httpx.Client(base_url=origin, trust_env=False, timeout=10,
-                      headers={"Authorization": "Bearer " + os.environ["ADMIN_TOKEN"]}) as api:
-        board, issuer = provision(api, source)
-    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as config:
-        config.write(f"REPORT_ORIGIN={origin}\nREPORT_BOARD={board}\nREPORT_ISSUER={issuer}\n")
+    main()

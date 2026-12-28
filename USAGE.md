@@ -626,7 +626,7 @@ administrator token only to this process. Use a new output path outside the repo
 
 ```sh
 REPORT_ORIGIN=http://127.0.0.1:4170 ADMIN_TOKEN="$SETUP_TOKEN" \
-  python examples/provision_spend.py "$USAGE_DB" "$HOME/.usage-report.env"
+  python -m llmpivot.provision_spend "$USAGE_DB" "$HOME/.usage-report.env"
 ```
 
 Set the service public URL to that same loopback origin. Load the three generated `REPORT_*`
