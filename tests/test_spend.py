@@ -67,6 +67,38 @@ class SpendTests(TestCase):
                 db.commit()
             self.assertEqual(client.get("/spend").status_code, 403)
 
+    def test_only_a_current_admin_can_issue_a_scoped_viewer(self):
+        from unittest.mock import patch
+        import httpx
+
+        origin = "http://127.0.0.1:4170"
+        self.manager.spend = SpendLedger(self.ledger.path, {}, origin=origin,
+                                         dashboard="usage", issuer="test-issuer")
+        asyncio.run(self.storage.create_user("owner", hash_password("local-test"), role="admin", tenant_id="alpha"))
+        endpoint = origin + "/api/dashboards/usage/embed"
+        viewer = origin + "/embed/usage#token=viewer"
+        with patch("httpx.AsyncClient.post") as issue, TestClient(self.manager.mount_ui()) as client:
+            issue.return_value = httpx.Response(200, request=httpx.Request("POST", endpoint), json={"url": viewer})
+            self.assertEqual(client.get("/spend").status_code, 403)
+            client.post("/login", data={"username": "owner", "password": "local-test"}, follow_redirects=False)
+            self.assertEqual(client.get("/spend?tenant=beta").status_code, 400)
+            issue.assert_not_called()
+            page = client.get("/spend")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(viewer, page.text)
+            self.assertNotIn("test-issuer", page.text)
+            issue.assert_awaited_once_with(
+                endpoint, headers={"Authorization": "Bearer test-issuer"},
+                json={"expiresIn": 60, "allowedOrigins": [origin], "permissions": {},
+                      "rowFilters": [{"field": "tenant", "op": "eq", "value": "alpha"}]},
+            )
+            with closing(sqlite3.connect(self.source)) as db:
+                db.execute("UPDATE users SET role='viewer' WHERE username='owner'")
+                db.commit()
+            self.assertEqual(client.get("/spend").status_code, 403)
+            self.assertEqual(client.get("/spend?format=json").status_code, 403)
+            issue.assert_awaited_once()
+
     def test_signed_session_cannot_select_a_different_tenant(self):
         # Match the user ID, login name, role and signing key across two isolated app databases.
         beta = PromptManager(db_path=str(self.root / "beta.db"), spend=self.ledger, tenant_id="beta",
