@@ -564,6 +564,79 @@ log_prompt_usage(
 
 View at `/prompts/logs`. Filter by prompt name: `/prompts/logs?prompt=name`.
 
+### Measure token usage and estimated cost
+
+Use provider-reported counts at the point where your application receives a model response.
+The text logger above samples traffic, so counting log rows can understate spend. This optional
+ledger uses a separate SQLite file, requires RBAC and works independently of text logging.
+
+```python
+import os
+from llmpivot import LLMAssetManager
+from llmpivot.spend import SpendLedger
+
+ledger = SpendLedger(
+    path=os.environ["USAGE_DB"],  # a new private file, separate from prompts.db
+    prices={"example-model": ("2.000", "3.000")},  # example USD per million input, output
+    origin=os.getenv("REPORT_ORIGIN", ""),
+    dashboard=os.getenv("REPORT_BOARD", ""),
+    issuer=os.getenv("REPORT_ISSUER", ""),
+)
+manager = LLMAssetManager(
+    db_path="prompts.db", tenant_id="acme", auth_mode="rbac",
+    secret_key=os.environ["SESSION_SECRET"], spend=ledger,
+)
+
+async def complete(provider, question):
+    meta = await manager.get_with_meta("support")
+    result = await provider.chat.completions.create(
+        model="example-model",
+        messages=[{"role": "system", "content": meta["content"]},
+                  {"role": "user", "content": question}],
+    )
+    await manager.record_usage(
+        event_id=result.id, version_id=meta["version_id"], model=result.model,
+        input_tokens=result.usage.prompt_tokens, output_tokens=result.usage.completion_tokens,
+    )
+    return result
+```
+
+Use the version ID read **before** the call, even if another version becomes active.
+Use one stable ID per provider attempt. Replaying the same event returns `False`. Conflicting
+counts raise `ValueError`. If a ledger write fails, retry the write with the same event ID.
+Repeating the model request may incur another charge. Record only calls with known counts.
+
+After signing in again as an active tenant admin, open **Logs → Model usage and estimated cost**.
+With the UI mounted at `/prompts`, `/prompts/spend?format=json` returns daily totals by
+prompt, version and model. Dates use UTC at recording time. Prices are applied at insertion.
+For 10 input and 2 output tokens at the example rates, `priced_nusd` is 26,000 nanodollars
+($0.000026). An unpriced model returns null and increments `unpriced_requests`. Explicit zero
+rates are free. These are estimates for recorded events only. Cache discounts, special
+token classes and provider invoice reconciliation are outside this calculation.
+
+#### Optional interactive view
+
+A local FlashBoard 0.8.1 service can query the reporting file directly. Give it read access
+to the same absolute file path and set `EMBED_PARENT_ORIGINS` to a JSON array containing your
+exact application origin. Keep the service on a separate origin. Register **only the reporting
+file**. It includes prompt names and model identifiers, so treat it as sensitive metadata.
+
+After initializing the ledger, run the setup once in a private shell. Supply the service
+administrator token only to this process. Use a new output path outside the repository.
+
+```sh
+REPORT_ORIGIN=http://127.0.0.1:4170 ADMIN_TOKEN="$SETUP_TOKEN" \
+  python -m llmpivot.provision_spend "$USAGE_DB" "$HOME/.usage-report.env"
+```
+
+Set the service public URL to that same loopback origin. Load the three generated `REPORT_*`
+values into the application server and restart. The example grants one hour of embed issuance
+scoped to the new connection. Replace the issuer with a fresh scoped credential to renew.
+The application checks the current admin role before issuing each one-minute session.
+Its signed filter uses the manager's tenant. A role change blocks new sessions immediately,
+while an existing viewer can continue until expiry. Reload the page to renew. If issuance
+fails, the dashboard returns 503 and the authenticated JSON endpoint remains available.
+
 ---
 
 ## 19. Audit log

@@ -303,7 +303,8 @@ def _build_router(manager: "LLMAssetManager") -> APIRouter:
 
         _clear_login_failures(ip)
         token = create_token(
-            {"id": user["id"], "username": user["username"], "role": user.get("role", "editor")},
+            {"id": user["id"], "username": user["username"], "role": user.get("role", "editor"),
+             "tenant_id": manager.tenant_id},
             manager.secret_key,
         )
         resp = RedirectResponse(f"{base}/list", status_code=303)
@@ -965,7 +966,41 @@ def _build_router(manager: "LLMAssetManager") -> APIRouter:
             return auth_redirect
         user = _get_user(request)
         logs = await manager.storage.fetch_logs(prompt_name=prompt, limit=100, tenant_id=manager.tenant_id)
-        return HTMLResponse(logs_page(logs, manager.protected_mode, _base(request), prompt_filter=prompt or "", user=user))
+        show_spend = bool(manager.spend and user and user.get("role") == "admin")
+        return HTMLResponse(logs_page(logs, manager.protected_mode, _base(request),
+                                      prompt_filter=prompt or "", user=user, show_spend=show_spend))
+
+    @router.get("/spend")
+    async def view_spend(request: Request):
+        ledger = manager.spend
+        if not ledger:
+            return Response(status_code=404)
+        headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+                   "X-Frame-Options": "DENY"}
+        tenant = manager.tenant_id
+        user = _get_user(request)
+        if (not user or not user.get("username") or user.get("tenant_id") != tenant
+                or user.get("role") != "admin"):
+            return Response(status_code=403, headers=headers)
+        current = await manager.storage.get_user(user["username"], tenant_id=tenant)
+        if (not current or not current.get("is_active") or current["id"] != user.get("id")
+                or current["role"] != "admin"):
+            return Response(status_code=403, headers=headers)
+        if request.url.query not in ("", "format=json"):
+            return Response(status_code=400, headers=headers)
+        if not ledger.dashboard or request.url.query:
+            return JSONResponse(await ledger.summary(tenant), headers=headers)
+        url = await ledger.frame_url(tenant)
+        if not url:
+            return Response(status_code=503, headers=headers)
+        headers["Content-Security-Policy"] = (
+            f"default-src 'none'; frame-src {ledger.origin}; frame-ancestors 'none'"
+        )
+        return HTMLResponse(
+            '<!doctype html><title>Model usage</title><meta name="viewport" content="width=device-width">'
+            f'<iframe title="Model usage" width="100%" height="980" frameborder="0" src="{_escape(url)}"></iframe>',
+            headers=headers,
+        )
 
     # ------------------------------------------------------------------
     # Export / Import JSON
