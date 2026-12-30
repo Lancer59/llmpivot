@@ -31,6 +31,19 @@ class SpendTests(TestCase):
     def record(self, **changes):
         return asyncio.run(self.manager.record_usage(**{**self.call, **changes}))
 
+    def test_pricing_is_independent_of_the_callers_decimal_precision(self):
+        from decimal import localcontext
+
+        with localcontext() as context:
+            context.prec = 4
+            self.manager.spend = SpendLedger(self.ledger.path, {"test": ("123.456", "31.415")})
+            with self.assertRaises(ValueError):
+                SpendLedger(self.ledger.path, {"test": ("123.4567", "0")})
+            self.assertEqual(context.prec, 4)
+        self.record()
+        rows = asyncio.run(self.ledger.summary("alpha"))
+        self.assertEqual(rows[0]["priced_nusd"], 10 * 123456 + 2 * 31415)
+
     def test_price_coverage_retry_and_tenant_boundary(self):
         self.assertTrue(self.record())
         self.assertFalse(self.record())

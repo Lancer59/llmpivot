@@ -3,7 +3,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Mapping, Optional, Tuple
 from urllib.parse import urlsplit
@@ -14,10 +14,19 @@ import httpx
 
 def _rate(usd_per_million: str) -> int:
     # One dollar per million tokens is 1,000 nanodollars per token.
-    value = Decimal(usd_per_million) * 1000
-    if not value.is_finite() or not 0 <= value <= 10**9 or value != int(value):
-        raise ValueError("Use a USD price from 0 to 1,000,000 with at most three decimal places")
-    return int(value)
+    # Multiplying Decimals uses the host application's current precision.
+    message = "Use a USD price from 0 to 1,000,000 with at most three decimal places"
+    try:
+        value = Decimal(usd_per_million)
+    except InvalidOperation as exc:
+        raise ValueError(message) from exc
+    if not value.is_finite() or not 0 <= value <= 10**6 or (value and value < Decimal("0.001")):
+        raise ValueError(message)
+    numerator, denominator = value.as_integer_ratio()
+    rate, remainder = divmod(numerator * 1000, denominator)
+    if remainder:
+        raise ValueError(message)
+    return rate
 
 
 class SpendLedger:
